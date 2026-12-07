@@ -1,24 +1,59 @@
+# Render Blueprint. Postgres is external (Neon): set DATABASE_URL in the dashboard.
+# The free plan has no background workers or pre-deploy step, so the API runs the
+# BullMQ worker in-process and applies migrations on boot (advisory-locked).
+# On a paid plan, add a `type: worker` service running `node src/worker.js`, set
+# RUN_WORKER_IN_PROCESS=false, and move migrations to `preDeployCommand`.
+
 services:
+  - type: keyvalue
+    name: code-review-redis
+    plan: free
+    region: oregon
+    maxmemoryPolicy: noeviction # BullMQ must never lose job keys
+    ipAllowList: [] # only reachable from Render services
+
   - type: web
     name: code-review-api
     runtime: node
     region: oregon
     rootDir: server
-    buildCommand: npm install
-    startCommand: node src/server.js
     plan: free
+    buildCommand: npm ci --omit=dev
+    startCommand: node src/server.js
+    healthCheckPath: /health/ready
     envVars:
       - key: NODE_ENV
         value: production
-      - key: PORT
-        value: 5000
-      - key: MONGODB_URI
+      - key: NODE_VERSION
+        value: "22"
+      - key: MIGRATE_ON_BOOT
+        value: "true"
+      - key: RUN_WORKER_IN_PROCESS
+        value: "true"
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: code-review-redis
+          property: connectionString
+      - key: DATABASE_URL
         sync: false
-      - key: JWT_SECRET
+      - key: JWT_ACCESS_SECRET
+        generateValue: true
+      - key: ENCRYPTION_KEY # 64 hex chars: openssl rand -hex 32
         sync: false
+      - key: CLIENT_URL # comma-separated SPA origins, e.g. https://your-app.vercel.app
+        sync: false
+      - key: APP_BASE_URL # public SPA URL used in emails and GitHub links
+        sync: false
+      - key: COOKIE_SAMESITE # "lax" when the SPA proxies /api (Vercel rewrite); "none" if it calls the API cross-site
+        value: lax
       - key: GEMINI_API_KEY
         sync: false
       - key: OPENAI_API_KEY
         sync: false
-      - key: CLIENT_URL
+      - key: EMAIL_PROVIDER
+        value: sendgrid
+      - key: SENDGRID_API_KEY
+        sync: false
+      - key: EMAIL_FROM
         sync: false

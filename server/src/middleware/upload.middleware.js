@@ -1,53 +1,53 @@
 import multer from 'multer';
-import path from 'path';
-import fs from 'fs';
+import path from 'node:path';
 import { ApiError } from '../utils/apiError.js';
 
-// Ensure temporary uploads directory exists
-const tempUploadDir = path.join(process.cwd(), 'uploads', 'temp');
-if (!fs.existsSync(tempUploadDir)) {
-  fs.mkdirSync(tempUploadDir, { recursive: true });
-}
-
-// 1. Configure Multer Disk Storage for Temporary File Retention
-const diskStorage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, tempUploadDir);
-  },
-  filename: (req, file, cb) => {
-    const uniqueSuffix = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-    const ext = path.extname(file.originalname);
-    cb(null, `code-${uniqueSuffix}${ext}`);
-  },
+export const CODE_EXTENSIONS = Object.freeze({
+  '.js': 'JavaScript',
+  '.jsx': 'JavaScript',
+  '.mjs': 'JavaScript',
+  '.ts': 'TypeScript',
+  '.tsx': 'TypeScript',
+  '.py': 'Python',
+  '.java': 'Java',
+  '.kt': 'Kotlin',
+  '.cpp': 'C++',
+  '.cc': 'C++',
+  '.c': 'C',
+  '.h': 'C',
+  '.cs': 'C#',
+  '.go': 'Go',
+  '.rs': 'Rust',
+  '.rb': 'Ruby',
+  '.php': 'PHP',
+  '.swift': 'Swift',
+  '.sql': 'SQL',
 });
 
-// 2. File Filter for Allowed Code Extensions (.py, .java, .js, .ts, .cpp, .cs, etc.)
-const codeFileFilter = (req, file, cb) => {
-  const allowedExtensions = ['.py', '.java', '.js', '.jsx', '.ts', '.tsx', '.cpp', '.cs', '.go'];
-  const ext = path.extname(file.originalname).toLowerCase();
+export const languageForFilename = (filename) =>
+  CODE_EXTENSIONS[path.extname(filename).toLowerCase()] ?? null;
 
-  if (allowedExtensions.includes(ext)) {
-    cb(null, true);
-  } else {
-    cb(
-      new ApiError(
-        400,
-        `Invalid file type. Supported extensions are: ${allowedExtensions.join(', ')}`
-      ),
-      false
-    );
-  }
-};
-
-// 3. Export Configured Multer Instance
+/**
+ * Code uploads are held in memory: they are small (capped at 512 KB), read once,
+ * and never touch the container filesystem, which the non-root user in the
+ * production image cannot write to.
+ */
 export const codeUpload = multer({
-  storage: diskStorage,
-  fileFilter: codeFileFilter,
-  limits: { fileSize: 5 * 1024 * 1024 }, // 5MB max file size
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 512 * 1024, files: 1 },
+  fileFilter: (_req, file, cb) => {
+    if (languageForFilename(file.originalname)) return cb(null, true);
+    cb(new ApiError(400, `Unsupported file type. Supported: ${Object.keys(CODE_EXTENSIONS).join(', ')}`));
+  },
 });
 
-// Memory storage for user avatars
+const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+
 export const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 2 * 1024 * 1024 },
+  limits: { fileSize: 2 * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, cb) => {
+    if (IMAGE_TYPES.has(file.mimetype)) return cb(null, true);
+    cb(new ApiError(400, 'Avatar must be a PNG, JPEG, WebP or GIF image.'));
+  },
 });

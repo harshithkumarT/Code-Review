@@ -1,121 +1,95 @@
-import { User } from '../models/user.model.js';
-import { generateToken } from '../utils/generateToken.js';
+import { env } from '../config/env.js';
+import * as auth from '../services/auth.service.js';
 import { ApiResponse } from '../utils/apiResponse.js';
-import { ApiError } from '../utils/apiError.js';
 
 /**
- * Register a new user
- * @route POST /api/auth/register
+ * The refresh token lives only in an httpOnly cookie scoped to /api/auth, so
+ * page JavaScript (and therefore XSS) can never read it, and it is not sent on
+ * any other API request. The short-lived access token is returned in the body
+ * and held in memory by the SPA.
  */
-export const registerUser = async (req, res, next) => {
+export const REFRESH_COOKIE = 'rt';
+
+const cookieOptions = () => ({
+  httpOnly: true,
+  secure: env.cookieSecure,
+  sameSite: env.COOKIE_SAMESITE,
+  path: '/api/auth',
+});
+
+const meta = (req) => ({ userAgent: req.get('user-agent'), ip: req.ip });
+
+const sendSession = (res, status, session, message) => {
+  res.cookie(REFRESH_COOKIE, session.refreshToken, { ...cookieOptions(), expires: session.refreshExpiresAt });
+  res
+    .status(status)
+    .json(new ApiResponse(status, { user: session.user, accessToken: session.accessToken }, message));
+};
+
+/** @route POST /api/auth/register */
+export const registerUser = async (req, res) =>
+  sendSession(res, 201, await auth.register(req.valid.body, meta(req)), 'Account created.');
+
+/** @route POST /api/auth/login */
+export const loginUser = async (req, res) =>
+  sendSession(res, 200, await auth.login(req.valid.body, meta(req)), 'Signed in.');
+
+/** @route POST /api/auth/refresh (rotates the refresh cookie and returns a new access token) */
+export const refreshSession = async (req, res) => {
   try {
-    const { name, email, password } = req.body;
-
-    if (!name || !email || !password) {
-      return next(new ApiError(400, 'Please provide all required fields (name, email, password)'));
-    }
-
-    const existingUser = await User.findOne({ email });
-    if (existingUser) {
-      return next(new ApiError(400, 'User with this email already exists'));
-    }
-
-    const user = await User.create({
-      name,
-      email,
-      password,
-    });
-
-    const token = generateToken(user.id);
-
-    const userResponse = {
-      _id: user.id,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      profileImage: user.profileImage,
-      createdAt: user.createdAt,
-    };
-
-    return res
-      .status(201)
-      .json(new ApiResponse(201, { user: userResponse, token }, 'User registered successfully'));
-  } catch (error) {
-    next(error);
+    const session = await auth.rotateRefreshToken(req.cookies?.[REFRESH_COOKIE], meta(req));
+    sendSession(res, 200, session, 'Session refreshed.');
+  } catch (err) {
+    res.clearCookie(REFRESH_COOKIE, cookieOptions());
+    throw err;
   }
 };
 
-/**
- * Authenticate existing user & issue JWT token
- * @route POST /api/auth/login
- */
-export const loginUser = async (req, res, next) => {
-  try {
-    const { email, password } = req.body;
-
-    if (!email || !password) {
-      return next(new ApiError(400, 'Please provide email and password'));
-    }
-
-    // Select password explicitly since it's hidden by default in user model
-    const user = await User.findOne({ email }, { selectPassword: true });
-    if (!user) {
-      return next(new ApiError(401, 'Invalid credentials'));
-    }
-
-    const isMatch = await user.comparePassword(password);
-    if (!isMatch) {
-      return next(new ApiError(401, 'Invalid credentials'));
-    }
-
-    const token = generateToken(user.id);
-
-    const userResponse = {
-      _id: user.id,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      profileImage: user.profileImage,
-      createdAt: user.createdAt,
-    };
-
-    return res
-      .status(200)
-      .json(new ApiResponse(200, { user: userResponse, token }, 'Logged in successfully'));
-  } catch (error) {
-    next(error);
-  }
+/** @route POST /api/auth/logout */
+export const logoutUser = async (req, res) => {
+  await auth.revokeRefreshToken(req.cookies?.[REFRESH_COOKIE]);
+  res.clearCookie(REFRESH_COOKIE, cookieOptions());
+  res.json(new ApiResponse(200, null, 'Signed out.'));
 };
 
-/**
- * Get authenticated user profile
- * @route GET /api/auth/me
- */
-export const getCurrentUser = async (req, res, next) => {
-  try {
-    const user = await User.findById(req.user.id);
-    if (!user) {
-      return next(new ApiError(404, 'User not found'));
-    }
-
-    return res
-      .status(200)
-      .json(new ApiResponse(200, { user }, 'User profile retrieved successfully'));
-  } catch (error) {
-    next(error);
-  }
+/** @route POST /api/auth/logout-all (revoke every session on every device) */
+export const logoutAll = async (req, res) => {
+  await auth.revokeAllSessions(req.user.id, 'logout');
+  res.clearCookie(REFRESH_COOKIE, cookieOptions());
+  res.json(new ApiResponse(200, null, 'Signed out of all devices.'));
 };
 
-/**
- * Logout user session
- * @route POST /api/auth/logout
- */
-export const logoutUser = async (req, res, next) => {
-  try {
-    return res
-      .status(200)
-      .json(new ApiResponse(200, null, 'User logged out successfully'));
-  } catch (error) {
-    next(error);
-  }
+/** @route GET /api/auth/me */
+export const getCurrentUser = async (req, res) => {
+  const { tokenVersion: _tv, ...user } = req.user;
+  res.json(new ApiResponse(200, { user }, 'Current user.'));
+};
+
+/** @route POST /api/auth/forgot-password (always 202, whether or not the email exists) */
+export const forgotPassword = async (req, res) => {
+  await auth.requestPasswordReset(req.valid.body.email, { ip: req.ip }).catch((err) => {
+    // Delivery failures are logged in the email service; the response must not differ.
+    req.log?.error({ err: err.message }, 'Password reset request failed');
+  });
+  res
+    .status(202)
+    .json(new ApiResponse(202, null, 'If an account exists for that email, a reset link has been sent.'));
+};
+
+/** @route POST /api/auth/reset-password */
+export const resetPassword = async (req, res) => {
+  await auth.resetPassword(req.valid.body.token, req.valid.body.password);
+  res.clearCookie(REFRESH_COOKIE, cookieOptions());
+  res.json(new ApiResponse(200, null, 'Password updated. Please sign in with your new password.'));
+};
+
+/** @route PUT /api/users/change-password (signs out other devices, keeps this one signed in) */
+export const changePassword = async (req, res) => {
+  const session = await auth.changePassword(
+    req.user.id,
+    req.valid.body.currentPassword,
+    req.valid.body.newPassword,
+    meta(req)
+  );
+  sendSession(res, 200, session, 'Password changed. Other devices have been signed out.');
 };

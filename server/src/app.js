@@ -1,63 +1,80 @@
+import { randomUUID } from 'node:crypto';
 import express from 'express';
 import cors from 'cors';
-import dotenv from 'dotenv';
+import helmet from 'helmet';
 import compression from 'compression';
+import cookieParser from 'cookie-parser';
+import { pinoHttp } from 'pino-http';
+import { env } from './config/env.js';
+import { logger } from './lib/logger.js';
 import apiRoutes from './routes/index.js';
-import { errorHandler } from './middleware/error.middleware.js';
-import { sanitizeInput } from './middleware/security.middleware.js';
+import healthRoutes from './routes/health.routes.js';
+import { githubWebhookRouter } from './routes/github.routes.js';
+import { errorHandler, notFoundHandler } from './middleware/error.middleware.js';
+import { apiLimiter, corsOrigin } from './middleware/security.middleware.js';
+import { QUEUES, registerInlineHandler } from './queues/index.js';
+import { processReviewJob } from './workers/review.processor.js';
+import { processGithubPrJob } from './workers/github.processor.js';
 
-dotenv.config();
+// Used only when Redis is not configured (local dev / tests): jobs run in-process.
+registerInlineHandler(QUEUES.REVIEW, processReviewJob);
+registerInlineHandler(QUEUES.GITHUB, processGithubPrJob);
 
-const configuredOrigins = (process.env.CLIENT_URL || '')
-  .split(',')
-  .map((origin) => origin.trim())
-  .filter(Boolean);
+const REQUEST_ID = /^[\w-]{1,100}$/;
 
 const app = express();
 
-app.use(compression());
+app.disable('x-powered-by');
+// Behind Render/nginx: needed for correct req.ip (rate limits) and secure cookies.
+app.set('trust proxy', env.TRUST_PROXY);
 
-// CORS configuration supporting localhost, Vercel, Netlify, and custom CLIENT_URL
 app.use(
-  cors({
-    origin: (origin, cb) => {
-      // Allow requests with no origin (curl, mobile, server-to-server)
-      if (!origin) return cb(null, true);
-      if (configuredOrigins.length > 0 && configuredOrigins.includes(origin)) return cb(null, true);
-      // Allow localhost and local loopback
-      if (/^https?:\/\/localhost(:\d+)?$/.test(origin)) return cb(null, true);
-      if (/^https?:\/\/127\.0\.0\.1(:\d+)?$/.test(origin)) return cb(null, true);
-      // Allow common frontend deployments
-      if (origin.endsWith('.vercel.app') || origin.endsWith('.onrender.com') || origin.endsWith('.netlify.app')) {
-        return cb(null, true);
-      }
-      // If configuredOrigins is not explicitly set, permit all origins
-      if (configuredOrigins.length === 0) return cb(null, true);
-      return cb(null, true);
+  pinoHttp({
+    logger,
+    genReqId: (req, res) => {
+      const incoming = req.headers['x-request-id'];
+      const id = typeof incoming === 'string' && REQUEST_ID.test(incoming) ? incoming : randomUUID();
+      res.setHeader('X-Request-Id', id);
+      return id;
     },
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
-    credentials: true,
+    autoLogging: { ignore: (req) => req.url.startsWith('/health') },
+    customLogLevel: (_req, res, err) =>
+      err || res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info',
+    serializers: {
+      req: (req) => ({ id: req.id, method: req.method, url: req.url }),
+      res: (res) => ({ statusCode: res.statusCode }),
+    },
   })
 );
 
-app.use(express.json());
-app.use(sanitizeInput);
+// Security headers must be registered before routes to apply to them. (They
+// were previously added in server.js after the routes, so they never ran.)
+app.use(helmet());
+app.use(
+  cors({
+    origin: corsOrigin,
+    credentials: true,
+    allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'X-Request-Id'],
+    exposedHeaders: ['X-Request-Id', 'Location', 'RateLimit', 'RateLimit-Policy', 'Retry-After'],
+    maxAge: 600,
+  })
+);
+app.use(compression());
 
-// Root Endpoint
-app.get('/', (req, res) => {
-  res.status(200).json({ status: 'success', message: 'AI Code Review API is running' });
-});
+app.use('/health', healthRoutes);
+app.get('/', (_req, res) => res.json({ status: 'ok', service: 'code-review-api' }));
 
-// Health Check
-app.get('/api/health', (req, res) => {
-  res.status(200).json({ status: 'success', message: 'Test Express App Running' });
-});
+// Raw body for signature verification: must precede express.json().
+app.use('/api/integrations/github/webhook', githubWebhookRouter);
 
-// API Routes
-app.use('/api', apiRoutes);
+app.use(express.json({ limit: '1mb' }));
+app.use(cookieParser());
 
-// Error Handler
+// Kept for existing uptime monitors; new checks should use /health/ready.
+app.get('/api/health', (_req, res) => res.json({ status: 'success' }));
+app.use('/api', apiLimiter, apiRoutes);
+
+app.use(notFoundHandler);
 app.use(errorHandler);
 
 export default app;

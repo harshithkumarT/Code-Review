@@ -73,41 +73,6 @@ export const updateAvatar = async (req, res, next) => {
 };
 
 /**
- * Change Account Password
- * @route PUT /api/users/change-password
- */
-export const changePassword = async (req, res, next) => {
-  try {
-    const { currentPassword, newPassword } = req.body;
-
-    if (!currentPassword || !newPassword) {
-      return next(new ApiError(400, 'Please provide current password and new password.'));
-    }
-
-    if (newPassword.length < 6) {
-      return next(new ApiError(400, 'New password must be at least 6 characters long.'));
-    }
-
-    // Select password explicitly to compare
-    const user = await User.findById(req.user.id, { selectPassword: true });
-
-    const isMatch = await user.comparePassword(currentPassword);
-    if (!isMatch) {
-      return next(new ApiError(401, 'Current password is incorrect.'));
-    }
-
-    // Update password with bcrypt hashing
-    await User.savePassword(req.user.id, newPassword);
-
-    return res
-      .status(200)
-      .json(new ApiResponse(200, null, 'Password changed successfully'));
-  } catch (error) {
-    next(error);
-  }
-};
-
-/**
  * Delete Account and Purge User Data
  * @route DELETE /api/users/account
  */

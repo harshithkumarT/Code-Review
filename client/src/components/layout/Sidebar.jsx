@@ -11,6 +11,8 @@ import {
   ShieldCheck,
   LogOut,
   X,
+  Users,
+  GitPullRequest,
 } from 'lucide-react';
 
 export default function Sidebar({ mobileOpen, setMobileOpen }) {
@@ -22,6 +24,8 @@ export default function Sidebar({ mobileOpen, setMobileOpen }) {
     { name: 'New Review', path: '/new-review', icon: PlusCircle },
     { name: 'History', path: '/history', icon: History },
     { name: 'Favorites', path: '/favorites', icon: Star },
+    { name: 'Teams', path: '/teams', icon: Users },
+    { name: 'Integrations', path: '/integrations', icon: GitPullRequest },
     { name: 'Profile', path: '/profile', icon: User },
     { name: 'Settings', path: '/settings', icon: Settings },
   ];
@@ -32,7 +36,7 @@ export default function Sidebar({ mobileOpen, setMobileOpen }) {
 
   const handleLogout = async () => {
     await logout();
-    navigate('/login');
+    navigate('/login', { replace: true });
   };
 
   const sidebarContent = (
@@ -100,6 +104,7 @@ export default function Sidebar({ mobileOpen, setMobileOpen }) {
             onClick={handleLogout}
             className="text-slate-400 hover:text-rose-400 p-2 hover:bg-rose-500/10 rounded-lg transition-colors cursor-pointer"
             title="Sign out"
+            aria-label="Sign out"
           >
             <LogOut className="w-4 h-4" />
           </button>

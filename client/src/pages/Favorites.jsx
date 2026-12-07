@@ -29,7 +29,7 @@ export default function Favorites() {
     e.stopPropagation();
     try {
       await API.post('/favorites/toggle', { reviewId });
-      setFavorites((prev) => prev.filter((r) => r._id !== reviewId));
+      setFavorites((prev) => prev.filter((r) => r.id !== reviewId));
     } catch (err) {
       console.error('Failed to remove favorite:', err);
     }
@@ -69,8 +69,8 @@ export default function Favorites() {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           {favorites.map((item) => (
             <div
-              key={item._id}
-              onClick={() => navigate(`/reviews/${item._id}`)}
+              key={item.id}
+              onClick={() => navigate(`/reviews/${item.id}`)}
               className="bg-slate-900 border border-slate-800/80 rounded-2xl p-5 hover:border-amber-500/40 transition-all cursor-pointer space-y-4 flex flex-col justify-between group shadow-lg"
             >
               <div className="space-y-3">
@@ -83,7 +83,7 @@ export default function Favorites() {
                       Score: {item.score}/100
                     </span>
                     <button
-                      onClick={(e) => handleRemoveFavorite(item._id, e)}
+                      onClick={(e) => handleRemoveFavorite(item.id, e)}
                       className="p-1.5 text-amber-400 hover:text-rose-400 rounded-lg transition-colors cursor-pointer"
                       title="Remove Favorite"
                     >
