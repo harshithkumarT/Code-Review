@@ -56,9 +56,9 @@ const schema = z
     AI_TIMEOUT_MS: z.coerce.number().int().positive().default(90_000),
     AI_MAX_RETRIES: z.coerce.number().int().min(0).max(5).default(2),
     GEMINI_API_KEY: optionalSecret,
-    GEMINI_MODEL: z.string().default('gemini-2.5-flash'),
+    GEMINI_MODEL: z.string().default('gemini-3.5-flash'),
     OPENAI_API_KEY: optionalSecret,
-    OPENAI_MODEL: z.string().default('gpt-4o'),
+    OPENAI_MODEL: z.string().default('gpt-5.4-mini'),
 
     REVIEW_MAX_CODE_CHARS: z.coerce.number().int().positive().default(60_000),
     REVIEW_RATE_LIMIT_PER_HOUR: z.coerce.number().int().positive().default(30),

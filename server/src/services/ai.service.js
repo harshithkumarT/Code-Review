@@ -33,6 +33,9 @@ const isRetryable = (err) => {
   if (err instanceof AIOutputError) return true;
   if (err instanceof AIProviderError) return err.retryable;
   if (err?.name === 'AbortError' || err?.name === 'TimeoutError') return true;
+  // An exhausted balance is a 429 too, but waiting will not fix it: fail over
+  // to the next provider immediately instead of burning the retry budget.
+  if (err?.code === 'insufficient_quota' || err?.error?.code === 'insufficient_quota') return false;
   const status = err?.status;
   if (status === 429 || (typeof status === 'number' && status >= 500)) return true;
   return ['ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'UND_ERR_SOCKET'].includes(err?.code);
@@ -84,7 +87,8 @@ const providers = {
             { role: 'user', content: user },
           ],
           response_format: { type: 'json_object' },
-          temperature: 0.2,
+          // No `temperature`: GPT-5-family models reject non-default values,
+          // and output determinism comes from the strict schema instead.
         },
         { signal }
       );

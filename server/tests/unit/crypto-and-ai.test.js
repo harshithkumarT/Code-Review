@@ -30,6 +30,7 @@ describe('AI retry classification', () => {
   const { isRetryable } = __test;
   it.each([
     [{ status: 429 }, true],
+    [{ status: 429, code: 'insufficient_quota' }, false],
     [{ status: 503 }, true],
     [{ status: 400 }, false],
     [{ status: 401 }, false],
