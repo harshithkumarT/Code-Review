@@ -1,41 +1,38 @@
-import jwt from 'jsonwebtoken';
 import { User } from '../models/user.model.js';
+import { verifyAccessToken } from '../services/token.service.js';
 import { ApiError } from '../utils/apiError.js';
 
 /**
- * JWT Authentication Middleware
- * Validates Bearer token in the Authorization header and attaches authenticated user to req.user
+ * Authenticate a request from its `Authorization: Bearer <access token>` header.
+ *
+ * The user is re-loaded on every request, which lets the token version check
+ * revoke access tokens immediately after a password change, and means a deleted
+ * user's still-unexpired token stops working at once.
  */
-export const authenticateUser = async (req, res, next) => {
-  let token;
-
-  if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
-    try {
-      // Extract token from "Bearer <token>" header string
-      token = req.headers.authorization.split(' ')[1];
-
-      // Verify JWT signature using secret key
-      const decoded = jwt.verify(token, process.env.JWT_SECRET || 'fallback_secret_key');
-
-      const userId = decoded.id || decoded._id;
-      if (!userId) {
-        return next(new ApiError(401, 'User not found or token is invalid'));
-      }
-
-      // Fetch user from DB excluding password field and attach to request object
-      req.user = await User.findById(userId);
-
-      if (!req.user) {
-        return next(new ApiError(401, 'User not found or token is invalid'));
-      }
-
-      next();
-    } catch (error) {
-      return next(new ApiError(401, 'Not authorized, token verification failed'));
-    }
+export const authenticateUser = async (req, _res, next) => {
+  const header = req.headers.authorization || '';
+  const [scheme, token] = header.split(' ');
+  if (scheme !== 'Bearer' || !token) {
+    return next(new ApiError(401, 'Authentication required.'));
   }
 
-  if (!token) {
-    return next(new ApiError(401, 'Not authorized, no token provided'));
+  let claims;
+  try {
+    claims = verifyAccessToken(token);
+  } catch (err) {
+    // Distinct code so the client knows to refresh rather than to log out.
+    const code = err.name === 'TokenExpiredError' ? 'TOKEN_EXPIRED' : 'TOKEN_INVALID';
+    return next(new ApiError(401, 'Invalid or expired access token.', [], '', code));
+  }
+
+  try {
+    const user = await User.findById(claims.sub);
+    if (!user || user.tokenVersion !== claims.tv) {
+      return next(new ApiError(401, 'Session is no longer valid.', [], '', 'TOKEN_REVOKED'));
+    }
+    req.user = user;
+    next();
+  } catch (err) {
+    next(err);
   }
 };

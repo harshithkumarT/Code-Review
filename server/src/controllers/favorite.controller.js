@@ -2,6 +2,7 @@ import { Favorite } from '../models/favorite.model.js';
 import { CodeReview } from '../models/review.model.js';
 import { ApiResponse } from '../utils/apiResponse.js';
 import { ApiError } from '../utils/apiError.js';
+import { invalidateUser } from '../services/cache.service.js';
 
 /**
  * Toggle Favorite Status (Add or Remove)
@@ -15,12 +16,16 @@ export const toggleFavorite = async (req, res, next) => {
       return next(new ApiError(400, 'Review ID is required'));
     }
 
-    const review = await CodeReview.findById(reviewId);
+    // Only reviews the user can read (own or team-shared). Previously any review
+    // id could be favourited, which also leaked whether a review existed.
+    const review = await CodeReview.findReadable(reviewId, req.user.id);
     if (!review) {
       return next(new ApiError(404, 'Code review not found'));
     }
 
     const existingFav = await Favorite.findOne({ user: req.user.id, review: reviewId });
+    // Review lists embed isFavorite, so cached pages are now stale.
+    await invalidateUser(req.user.id);
 
     if (existingFav) {
       await Favorite.findByIdAndDelete(existingFav.id);
@@ -54,6 +59,7 @@ export const removeFavorite = async (req, res, next) => {
     if (!favorite) {
       return next(new ApiError(404, 'Favorite entry not found'));
     }
+    await invalidateUser(req.user.id);
 
     return res
       .status(200)

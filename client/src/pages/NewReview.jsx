@@ -1,35 +1,45 @@
 import { useState } from 'react';
-import { useForm } from 'react-hook-form';
-import { useNavigate } from 'react-router-dom';
-import API from '../services/api';
+import { useForm, Controller } from 'react-hook-form';
+import { useNavigate, Link } from 'react-router-dom';
+import API, { applyFieldErrors, getErrorMessage, newIdempotencyKey } from '../services/api';
 import FileUploadZone from '../components/FileUploadZone';
+import LazyCodeEditor from '../components/LazyCodeEditor';
 import { useToast } from '../context/ToastContext';
-import {
-  Code2,
-  FileCode,
-  Sparkles,
-  Send,
-  ShieldAlert,
-  Zap,
-  Layers,
-  AlertCircle,
-  RefreshCw,
-} from 'lucide-react';
+import useTeams from '../hooks/useTeams';
+import { LANGUAGES, MAX_CODE_CHARS, preferredLanguage } from '../constants/languages';
+import { ui } from '../components/ui/styles';
+import { Code2, FileCode, Sparkles, Send, ShieldAlert, Zap, Layers, AlertCircle, RefreshCw, Activity, Users } from 'lucide-react';
+
+const SERVER_FIELDS = ['title', 'language', 'codeSnippet', 'teamId'];
+
+const OPTIONS = [
+  { name: 'checkSecurity', label: 'Security Vulnerabilities', icon: ShieldAlert, color: 'text-rose-500 dark:text-rose-400' },
+  { name: 'checkPerformance', label: 'Performance Optimizations', icon: Zap, color: 'text-amber-500 dark:text-amber-400' },
+  { name: 'checkCleanCode', label: 'SOLID Clean Code Rules', icon: Layers, color: 'text-cyan-500 dark:text-cyan-400' },
+  { name: 'calculateComplexity', label: 'Complexity Analysis', icon: Activity, color: 'text-emerald-500 dark:text-emerald-400' },
+];
 
 export default function NewReview() {
   const toast = useToast();
+  const navigate = useNavigate();
+  const { teams } = useTeams();
+
   const {
     register,
+    control,
     handleSubmit,
     setValue,
+    getValues,
     watch,
+    setError,
+    clearErrors,
     formState: { errors },
   } = useForm({
     defaultValues: {
       title: '',
-      language: 'JavaScript',
-      inputMethod: 'paste',
+      language: preferredLanguage(),
       codeSnippet: '',
+      teamId: '',
       checkSecurity: true,
       checkPerformance: true,
       checkCleanCode: true,
@@ -37,152 +47,172 @@ export default function NewReview() {
     },
   });
 
-  const inputMethod = watch('inputMethod');
+  const [inputMethod, setInputMethod] = useState('paste'); // 'paste' | 'upload'
+  const [uploadedFile, setUploadedFile] = useState(null);
+  const [uploadPreview, setUploadPreview] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [submissionError, setSubmissionError] = useState('');
+
   const selectedLanguage = watch('language');
   const codeSnippet = watch('codeSnippet');
 
-  const [analyzing, setAnalyzing] = useState(false);
-  const [submissionError, setSubmissionError] = useState('');
-  const navigate = useNavigate();
-
-  const supportedLanguages = [
-    { name: 'JavaScript', ext: '.js', icon: '⚡' },
-    { name: 'Python', ext: '.py', icon: '🐍' },
-    { name: 'Java', ext: '.java', icon: '☕' },
-    { name: 'C++', ext: '.cpp', icon: '⚙️' },
-    { name: 'C#', ext: '.cs', icon: '🔷' },
-    { name: 'Go', ext: '.go', icon: '🐹' },
-    { name: 'TypeScript', ext: '.ts', icon: '📘' },
-  ];
-
-  const handleFileLoaded = (content, fileName) => {
-    setValue('codeSnippet', content, { shouldValidate: true });
-    if (fileName && !watch('title')) {
+  const handleFileLoaded = (content, fileName, file) => {
+    setUploadedFile(file || null);
+    setUploadPreview(content || '');
+    if (file && fileName && !getValues('title')) {
       setValue('title', `Review: ${fileName}`, { shouldValidate: true });
     }
-    toast.success(`File ${fileName} loaded into workspace.`);
+    if (file) toast.success(`File ${fileName} ready for review.`);
   };
 
-  const handleLanguageDetected = (detectedLang) => {
-    if (supportedLanguages.some((l) => l.name === detectedLang)) {
-      setValue('language', detectedLang, { shouldValidate: true });
-    }
+  const handleLanguageDetected = (detected) => {
+    if (LANGUAGES.includes(detected)) setValue('language', detected, { shouldValidate: true });
   };
 
-  const onSubmit = async (data) => {
-    setSubmissionError('');
+  const handleServerError = (err) => {
+    const matched = applyFieldErrors(err, setError, SERVER_FIELDS);
+    const message = getErrorMessage(err, 'Failed to submit code for review.');
+    setSubmissionError(matched ? 'Please fix the highlighted fields.' : message);
+    toast.error(message);
+  };
 
-    if (!data.codeSnippet || data.codeSnippet.trim().length < 10) {
-      const err = 'Code snippet must contain at least 10 characters.';
-      setSubmissionError(err);
-      toast.error(err);
-      return;
-    }
-
-    setAnalyzing(true);
-    const loadingToastId = toast.loading(`Analyzing ${data.language} snippet with AI...`);
-
-    try {
-      const res = await API.post('/reviews', {
-        title: data.title,
+  const submitSnippet = (data) =>
+    API.post(
+      '/reviews',
+      {
+        title: data.title.trim(),
         language: data.language,
         codeSnippet: data.codeSnippet,
         checkSecurity: data.checkSecurity,
         checkPerformance: data.checkPerformance,
         checkCleanCode: data.checkCleanCode,
         calculateComplexity: data.calculateComplexity,
-      });
+        ...(data.teamId ? { teamId: data.teamId } : {}),
+      },
+      { headers: { 'Idempotency-Key': newIdempotencyKey() } }
+    );
 
-      toast.dismiss(loadingToastId);
-      toast.reviewComplete(`AI Review Complete! Score: ${res.data.data.review.score}/100`);
+  const submitUpload = (data) => {
+    const form = new FormData();
+    form.append('codeFile', uploadedFile);
+    if (data.title.trim()) form.append('title', data.title.trim());
+    form.append('language', data.language);
+    if (data.teamId) form.append('teamId', data.teamId);
+    OPTIONS.forEach(({ name }) => form.append(name, String(Boolean(data[name]))));
+    return API.post('/reviews/upload-file', form, { headers: { 'Idempotency-Key': newIdempotencyKey() } });
+  };
 
-      const newReviewId = res.data.data.review._id;
-      navigate(`/reviews/${newReviewId}`);
+  const onSubmit = async (data) => {
+    if (submitting) return;
+    setSubmissionError('');
+
+    if (inputMethod === 'upload' && !uploadedFile) {
+      const msg = 'Choose a source file to upload.';
+      setSubmissionError(msg);
+      toast.error(msg);
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = inputMethod === 'upload' ? await submitUpload(data) : await submitSnippet(data);
+      const review = res.data.data.review;
+      toast.info(`'${review.title}' queued for AI review. You'll be notified when it's done.`);
+      navigate(`/reviews/${review.id}`);
     } catch (err) {
-      toast.dismiss(loadingToastId);
-      const errMsg = err.response?.data?.message || 'Failed to analyze code snippet.';
-      setSubmissionError(errMsg);
-      toast.error(errMsg);
-    } finally {
-      setAnalyzing(false);
+      handleServerError(err);
+      setSubmitting(false);
     }
   };
 
   const lineCount = codeSnippet ? codeSnippet.split('\n').length : 0;
   const charCount = codeSnippet ? codeSnippet.length : 0;
 
+  const tabClass = (active) =>
+    `px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer flex items-center gap-1.5 ${
+      active ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+    }`;
+
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-white flex items-center gap-2">
-          <Code2 className="w-6 h-6 text-indigo-400" />
+        <h1 className={ui.h1}>
+          <Code2 className="w-6 h-6 text-indigo-500 dark:text-indigo-400" />
           Submit Code for AI Review
         </h1>
-        <p className="text-xs text-slate-400 mt-1">
-          Paste your code or upload a source file to receive automated security, performance, and clean code suggestions.
+        <p className={`${ui.muted} mt-1`}>
+          Paste your code or upload a source file. Analysis runs in the background; you'll be taken to the report
+          right away and it updates live when the AI finishes.
         </p>
       </div>
 
-      <form onSubmit={handleSubmit(onSubmit)} className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <form onSubmit={handleSubmit(onSubmit)} className="grid grid-cols-1 lg:grid-cols-3 gap-6" noValidate>
         <div className="lg:col-span-2 space-y-6">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-5">
+          <div className={`${ui.card} p-6 space-y-5`}>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  Review Title <span className="text-rose-400">*</span>
+                <label htmlFor="title" className={ui.label}>
+                  Review Title {inputMethod === 'paste' && <span className="text-rose-500">*</span>}
                 </label>
                 <input
+                  id="title"
                   type="text"
                   {...register('title', {
-                    required: 'Review title is required',
-                    minLength: { value: 3, message: 'Title must be at least 3 characters' },
+                    validate: (v) => inputMethod === 'upload' || v.trim().length > 0 || 'Review title is required',
+                    maxLength: { value: 200, message: 'Title must be at most 200 characters' },
                   })}
-                  className="w-full px-4 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-sm text-slate-100 focus:outline-none focus:border-indigo-500 transition-all"
-                  placeholder="e.g. Express Auth Router Validation"
+                  className={ui.input}
+                  placeholder={inputMethod === 'upload' ? 'Defaults to the file name' : 'e.g. Express Auth Router Validation'}
+                  aria-invalid={!!errors.title}
                 />
-                {errors.title && <p className="text-[11px] text-rose-400 mt-1">{errors.title.message}</p>}
+                {errors.title && <p className={ui.fieldError}>{errors.title.message}</p>}
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  Programming Language <span className="text-rose-400">*</span>
+                <label htmlFor="language" className={ui.label}>
+                  Programming Language <span className="text-rose-500">*</span>
                 </label>
                 <select
+                  id="language"
                   {...register('language', { required: 'Language selection is required' })}
-                  className="w-full px-4 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-sm text-slate-100 focus:outline-none focus:border-indigo-500 transition-all cursor-pointer font-medium"
+                  className={`${ui.input} cursor-pointer font-medium`}
+                  aria-invalid={!!errors.language}
                 >
-                  {supportedLanguages.map((lang) => (
-                    <option key={lang.name} value={lang.name}>
-                      {lang.icon} {lang.name} ({lang.ext})
+                  {LANGUAGES.map((lang) => (
+                    <option key={lang} value={lang}>
+                      {lang}
                     </option>
                   ))}
                 </select>
+                {errors.language && <p className={ui.fieldError}>{errors.language.message}</p>}
               </div>
             </div>
 
             <div className="space-y-3">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-                <label className="text-xs font-semibold text-slate-300">Code Input Method</label>
-                <div className="flex bg-slate-950 p-1 rounded-xl border border-slate-800">
+              <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+                <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">Code Input Method</span>
+                <div className="flex bg-slate-100 dark:bg-slate-950 p-1 rounded-xl border border-slate-200 dark:border-slate-800" role="tablist">
                   <button
                     type="button"
-                    onClick={() => setValue('inputMethod', 'paste')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer flex items-center gap-1.5 ${
-                      inputMethod === 'paste'
-                        ? 'bg-indigo-600 text-white shadow-md'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
+                    role="tab"
+                    aria-selected={inputMethod === 'paste'}
+                    onClick={() => {
+                      setInputMethod('paste');
+                      clearErrors();
+                    }}
+                    className={tabClass(inputMethod === 'paste')}
                   >
                     <FileCode className="w-3.5 h-3.5" /> Paste Code
                   </button>
                   <button
                     type="button"
-                    onClick={() => setValue('inputMethod', 'upload')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer flex items-center gap-1.5 ${
-                      inputMethod === 'upload'
-                        ? 'bg-indigo-600 text-white shadow-md'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
+                    role="tab"
+                    aria-selected={inputMethod === 'upload'}
+                    onClick={() => {
+                      setInputMethod('upload');
+                      clearErrors();
+                    }}
+                    className={tabClass(inputMethod === 'upload')}
                   >
                     <FileCode className="w-3.5 h-3.5" /> Upload File
                   </button>
@@ -191,62 +221,65 @@ export default function NewReview() {
 
               {inputMethod === 'paste' ? (
                 <div className="space-y-2">
-                  <textarea
-                    rows={12}
-                    {...register('codeSnippet', {
-                      required: 'Code snippet is required',
-                      minLength: { value: 10, message: 'Code snippet must contain at least 10 characters' },
-                    })}
-                    className="w-full p-4 bg-slate-950 border border-slate-800 rounded-xl font-mono text-xs text-slate-200 focus:outline-none focus:border-indigo-500 transition-all leading-relaxed"
-                    placeholder={`// Paste your ${selectedLanguage} code snippet here...`}
+                  <Controller
+                    name="codeSnippet"
+                    control={control}
+                    rules={{
+                      validate: (v) => {
+                        if (inputMethod !== 'paste') return true;
+                        if (!v || v.trim().length < 10) return 'Code must contain at least 10 characters';
+                        if (v.length > MAX_CODE_CHARS) return `Code must be at most ${MAX_CODE_CHARS.toLocaleString()} characters`;
+                        return true;
+                      },
+                    }}
+                    render={({ field }) => (
+                      <LazyCodeEditor
+                        value={field.value}
+                        onChange={field.onChange}
+                        onBlur={field.onBlur}
+                        language={selectedLanguage}
+                        minHeight="320px"
+                        maxHeight="560px"
+                        placeholder={`// Paste your ${selectedLanguage} code here...`}
+                        ariaLabel="Code to review"
+                      />
+                    )}
                   />
-                  <div className="flex items-center justify-between text-[11px] text-slate-400 px-1 font-mono">
+                  <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 px-1 font-mono">
                     <span>Lines: {lineCount}</span>
-                    <span>Characters: {charCount} / 50,000</span>
+                    <span className={charCount > MAX_CODE_CHARS ? 'text-rose-500' : ''}>
+                      Characters: {charCount.toLocaleString()} / {MAX_CODE_CHARS.toLocaleString()}
+                    </span>
                   </div>
+                  {errors.codeSnippet && <p className={ui.fieldError}>{errors.codeSnippet.message}</p>}
                 </div>
               ) : (
                 <div className="space-y-3">
-                  <FileUploadZone
-                    onFileLoaded={handleFileLoaded}
-                    selectedLanguage={selectedLanguage}
-                    onLanguageDetected={handleLanguageDetected}
-                  />
-
-                  {codeSnippet && (
+                  <FileUploadZone onFileLoaded={handleFileLoaded} onLanguageDetected={handleLanguageDetected} />
+                  {uploadedFile && uploadPreview && (
                     <div className="space-y-2">
-                      <p className="text-xs font-medium text-slate-400">Uploaded Content Preview:</p>
-                      <textarea
-                        rows={8}
-                        value={codeSnippet}
-                        onChange={(e) => setValue('codeSnippet', e.target.value)}
-                        className="w-full p-4 bg-slate-950 border border-slate-800 rounded-xl font-mono text-xs text-slate-300 focus:outline-none focus:border-indigo-500"
-                      />
+                      <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                        Preview (the file is uploaded as-is; switch to Paste Code to edit it first):
+                      </p>
+                      <LazyCodeEditor value={uploadPreview} language={selectedLanguage} readOnly minHeight="160px" maxHeight="360px" />
                     </div>
                   )}
                 </div>
               )}
-
-              {errors.codeSnippet && <p className="text-[11px] text-rose-400">{errors.codeSnippet.message}</p>}
             </div>
           </div>
 
           {submissionError && (
-            <div className="p-4 bg-rose-500/10 border border-rose-500/20 rounded-xl text-rose-400 text-xs flex items-center gap-2">
+            <div className={ui.errorBox} role="alert">
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{submissionError}</span>
             </div>
           )}
 
-          <button
-            type="submit"
-            disabled={analyzing}
-            className="w-full py-3.5 bg-gradient-to-r from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white font-medium text-sm rounded-xl transition-all shadow-lg shadow-indigo-600/20 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-          >
-            {analyzing ? (
+          <button type="submit" disabled={submitting} className={`${ui.primaryButton} w-full py-3.5 text-sm`}>
+            {submitting ? (
               <>
-                <RefreshCw className="w-4 h-4 animate-spin text-amber-400" />
-                Analyzing Code with AI...
+                <RefreshCw className="w-4 h-4 animate-spin" /> Submitting...
               </>
             ) : (
               <>
@@ -257,45 +290,51 @@ export default function NewReview() {
         </div>
 
         <div className="space-y-6">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
-            <h3 className="text-sm font-bold text-white flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-indigo-400" /> Review Parameters
+          <div className={`${ui.card} p-6 space-y-4`}>
+            <h3 className={ui.h2}>
+              <Sparkles className="w-4 h-4 text-indigo-500 dark:text-indigo-400" /> Review Parameters
             </h3>
-
             <div className="space-y-3">
-              <label className="flex items-center justify-between p-3 bg-slate-950 rounded-xl border border-slate-800 cursor-pointer">
-                <span className="text-xs font-medium text-slate-200 flex items-center gap-2">
-                  <ShieldAlert className="w-4 h-4 text-rose-400" /> Security Vulnerabilities
-                </span>
-                <input
-                  type="checkbox"
-                  {...register('checkSecurity')}
-                  className="rounded border-slate-700 text-indigo-600 focus:ring-indigo-500 bg-slate-900"
-                />
-              </label>
-
-              <label className="flex items-center justify-between p-3 bg-slate-950 rounded-xl border border-slate-800 cursor-pointer">
-                <span className="text-xs font-medium text-slate-200 flex items-center gap-2">
-                  <Zap className="w-4 h-4 text-amber-400" /> Performance Optimizations
-                </span>
-                <input
-                  type="checkbox"
-                  {...register('checkPerformance')}
-                  className="rounded border-slate-700 text-indigo-600 focus:ring-indigo-500 bg-slate-900"
-                />
-              </label>
-
-              <label className="flex items-center justify-between p-3 bg-slate-950 rounded-xl border border-slate-800 cursor-pointer">
-                <span className="text-xs font-medium text-slate-200 flex items-center gap-2">
-                  <Layers className="w-4 h-4 text-cyan-400" /> SOLID Clean Code Rules
-                </span>
-                <input
-                  type="checkbox"
-                  {...register('checkCleanCode')}
-                  className="rounded border-slate-700 text-indigo-600 focus:ring-indigo-500 bg-slate-900"
-                />
-              </label>
+              {OPTIONS.map((opt) => {
+                const Icon = opt.icon;
+                return (
+                  <label key={opt.name} className={`flex items-center justify-between p-3 ${ui.inset} cursor-pointer`}>
+                    <span className="text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-2">
+                      <Icon className={`w-4 h-4 ${opt.color}`} /> {opt.label}
+                    </span>
+                    <input type="checkbox" {...register(opt.name)} className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 cursor-pointer" />
+                  </label>
+                );
+              })}
             </div>
+          </div>
+
+          <div className={`${ui.card} p-6 space-y-3`}>
+            <h3 className={ui.h2}>
+              <Users className="w-4 h-4 text-indigo-500 dark:text-indigo-400" /> Share to Team
+            </h3>
+            <select {...register('teamId')} className={`${ui.inputSm} cursor-pointer`} aria-label="Share to team" aria-invalid={!!errors.teamId}>
+              <option value="">Private (only me)</option>
+              {teams.map((team) => (
+                <option key={team.id} value={team.id}>
+                  {team.name}
+                </option>
+              ))}
+            </select>
+            {errors.teamId && <p className={ui.fieldError}>{errors.teamId.message}</p>}
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {teams.length === 0 ? (
+                <>
+                  You are not in any team yet.{' '}
+                  <Link to="/teams" className="text-indigo-500 dark:text-indigo-400 hover:underline">
+                    Create one
+                  </Link>{' '}
+                  to share reviews on a board.
+                </>
+              ) : (
+                'Shared reviews appear on the team board and members can comment on them.'
+              )}
+            </p>
           </div>
         </div>
       </form>

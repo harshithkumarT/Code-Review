@@ -1,356 +1,158 @@
 import { CodeReview } from '../models/review.model.js';
-import { ReviewHistory } from '../models/history.model.js';
 import { Favorite } from '../models/favorite.model.js';
-import { generateCodeReview } from '../services/ai.service.js';
+import { languageForFilename } from '../middleware/upload.middleware.js';
+import {
+  submitReview,
+  retryReview,
+  deleteReview as deleteReviewUseCase,
+  shareReview as shareReviewUseCase,
+} from '../services/review.service.js';
+import { env } from '../config/env.js';
 import { ApiResponse } from '../utils/apiResponse.js';
 import { ApiError } from '../utils/apiError.js';
-import fs from 'fs/promises';
-import path from 'path';
 
-/**
- * Helper mapping extension to language name
- */
-const extToLanguage = (ext) => {
-  const map = {
-    '.js': 'JavaScript',
-    '.jsx': 'JavaScript',
-    '.ts': 'TypeScript',
-    '.tsx': 'TypeScript',
-    '.py': 'Python',
-    '.java': 'Java',
-    '.cpp': 'C++',
-    '.cs': 'C#',
-    '.go': 'Go',
-  };
-  return map[ext.toLowerCase()] || 'JavaScript';
+// Express 5 forwards rejected promises to the error handler, so handlers are plain async functions.
+
+const idempotencyKeyFrom = (req) => {
+  const key = req.get('Idempotency-Key');
+  if (!key) return null;
+  if (!/^[\w-]{8,100}$/.test(key)) {
+    throw new ApiError(400, 'Idempotency-Key must be 8-100 characters of [A-Za-z0-9_-].');
+  }
+  return key;
 };
 
+const optionsFrom = ({ checkSecurity, checkPerformance, checkCleanCode, calculateComplexity }) => ({
+  checkSecurity,
+  checkPerformance,
+  checkCleanCode,
+  calculateComplexity,
+});
+
 /**
- * Submit Code Snippet for AI Review & Store in DB
+ * Queue a snippet for review.
+ * 202 Accepted: the review is created in `queued` state and completed
+ * asynchronously; the client is notified over the socket (`review:updated`).
  * @route POST /api/reviews
  */
-export const createCodeReview = async (req, res, next) => {
-  try {
-    const { title, language, codeSnippet, checkSecurity, checkPerformance, checkCleanCode, calculateComplexity } = req.body;
-
-    if (!title || !language || !codeSnippet) {
-      return next(new ApiError(400, 'Please provide title, language, and code snippet.'));
-    }
-
-    if (codeSnippet.trim().length < 10) {
-      return next(new ApiError(400, 'Code snippet must contain at least 10 characters.'));
-    }
-
-    const aiAnalysis = await generateCodeReview(codeSnippet, language, {
-      checkSecurity,
-      checkPerformance,
-      checkCleanCode,
-      calculateComplexity,
-    });
-
-    const review = await CodeReview.create({
-      user: req.user.id,
-      title,
-      language,
-      originalCode: codeSnippet,
-      reviewedCode: aiAnalysis.reviewedCode || codeSnippet,
-      aiFeedback: aiAnalysis.aiFeedback || '',
-      score: aiAnalysis.score || 0,
-      bugs: aiAnalysis.bugs || [],
-      optimizations: aiAnalysis.optimizations || [],
-      securityIssues: aiAnalysis.securityIssues || [],
-      complexity: aiAnalysis.complexity || { timeComplexity: 'N/A', spaceComplexity: 'N/A' },
-    });
-
-    await ReviewHistory.create({
-      user: req.user.id,
-      review: review.id,
-      action: 'created',
-    });
-
-    return res
-      .status(201)
-      .json(new ApiResponse(201, { review }, 'Code review generated and saved successfully.'));
-  } catch (error) {
-    next(error);
-  }
+export const createCodeReview = async (req, res) => {
+  const body = req.valid.body;
+  const { review, created } = await submitReview({
+    userId: req.user.id,
+    title: body.title,
+    language: body.language,
+    code: body.codeSnippet,
+    options: optionsFrom(body),
+    teamId: body.teamId ?? null,
+    idempotencyKey: idempotencyKeyFrom(req),
+  });
+  const status = created ? 202 : 200;
+  res
+    .status(status)
+    .location(`/api/reviews/${review.id}`)
+    .json(new ApiResponse(status, { review }, created ? 'Review queued.' : 'Review already submitted.'));
 };
 
 /**
- * Upload Code File, Extract Content, Run AI Review, and Delete Temp File
+ * Queue an uploaded source file for review.
  * @route POST /api/reviews/upload-file
  */
-export const createCodeReviewFromFile = async (req, res, next) => {
-  let tempFilePath = null;
+export const createCodeReviewFromFile = async (req, res) => {
+  if (!req.file) throw new ApiError(400, 'Please upload a source file in the "codeFile" field.');
+  const body = req.valid.body;
 
-  try {
-    if (!req.file) {
-      return next(new ApiError(400, 'Please upload a code file (.py, .java, .js, .ts, .cpp, .cs).'));
-    }
-
-    tempFilePath = req.file.path;
-    const originalFileName = req.file.originalname;
-    const ext = path.extname(originalFileName);
-    const detectedLanguage = req.body.language || extToLanguage(ext);
-    const reviewTitle = req.body.title || `Review: ${originalFileName}`;
-
-    // Read file content from disk
-    const codeContent = await fs.readFile(tempFilePath, 'utf-8');
-
-    if (!codeContent || codeContent.trim().length < 10) {
-      return next(new ApiError(400, 'Uploaded file is empty or contains fewer than 10 characters.'));
-    }
-
-    // Process review using AI Service
-    const aiAnalysis = await generateCodeReview(codeContent, detectedLanguage, {
-      checkSecurity: req.body.checkSecurity !== 'false',
-      checkPerformance: req.body.checkPerformance !== 'false',
-      checkCleanCode: req.body.checkCleanCode !== 'false',
-    });
-
-    // Save in PostgreSQL
-    const review = await CodeReview.create({
-      user: req.user.id,
-      title: reviewTitle,
-      language: detectedLanguage,
-      originalCode: codeContent,
-      reviewedCode: aiAnalysis.reviewedCode || codeContent,
-      aiFeedback: aiAnalysis.aiFeedback || '',
-      score: aiAnalysis.score || 0,
-      bugs: aiAnalysis.bugs || [],
-      optimizations: aiAnalysis.optimizations || [],
-      securityIssues: aiAnalysis.securityIssues || [],
-      complexity: aiAnalysis.complexity || { timeComplexity: 'N/A', spaceComplexity: 'N/A' },
-    });
-
-    await ReviewHistory.create({
-      user: req.user.id,
-      review: review.id,
-      action: 'created',
-    });
-
-    return res
-      .status(201)
-      .json(new ApiResponse(201, { review }, 'File uploaded, analyzed by AI, and temporary file cleaned up successfully.'));
-  } catch (error) {
-    next(error);
-  } finally {
-    // Delete temporary file from disk after processing
-    if (tempFilePath) {
-      try {
-        await fs.unlink(tempFilePath);
-        console.log(`🗑️ Temporary file deleted from disk: ${tempFilePath}`);
-      } catch (unlinkErr) {
-        console.error(`⚠️ Failed to delete temp file ${tempFilePath}:`, unlinkErr.message);
-      }
-    }
+  const code = req.file.buffer.toString('utf8');
+  if (code.includes('\u0000')) throw new ApiError(400, 'Binary files cannot be reviewed.');
+  if (code.trim().length < 10) throw new ApiError(400, 'File must contain at least 10 characters of code.');
+  if (code.length > env.REVIEW_MAX_CODE_CHARS) {
+    throw new ApiError(400, `File must be at most ${env.REVIEW_MAX_CODE_CHARS} characters.`);
   }
+
+  const { review, created } = await submitReview({
+    userId: req.user.id,
+    title: body.title || `Review: ${req.file.originalname}`.slice(0, 200),
+    language: body.language || languageForFilename(req.file.originalname),
+    code,
+    options: optionsFrom(body),
+    teamId: body.teamId ?? null,
+    source: 'upload',
+    sourceMetadata: { filename: req.file.originalname, bytes: req.file.size },
+    idempotencyKey: idempotencyKeyFrom(req),
+  });
+  const status = created ? 202 : 200;
+  res.status(status).json(new ApiResponse(status, { review }, 'Review queued.'));
 };
 
-/**
- * Get Analytics Metrics for User Dashboard
- * @route GET /api/reviews/analytics
- */
-export const getReviewAnalytics = async (req, res, next) => {
-  try {
-    const userId = req.user.id;
+/** @route GET /api/reviews/analytics */
+export const getReviewAnalytics = async (req, res) => {
+  const analytics = await CodeReview.analyticsForUser(req.user.id);
+  res.json(new ApiResponse(200, analytics, 'Analytics retrieved.'));
+};
 
-    const totalReviews = await CodeReview.countDocuments({ user: userId });
+/** @route GET /api/reviews/:id (owner, or a member of the team it is shared with) */
+export const getReviewById = async (req, res) => {
+  const review = await CodeReview.findReadable(req.valid.params.id, req.user.id);
+  if (!review) throw new ApiError(404, 'Code review not found.');
+  const fav = await Favorite.findOne({ user: req.user.id, review: review.id });
+  res.json(
+    new ApiResponse(
+      200,
+      { review: { ...review, isFavorite: Boolean(fav), isOwner: review.user === req.user.id } },
+      'Review retrieved.'
+    )
+  );
+};
 
-    if (totalReviews === 0) {
-      return res.status(200).json(
-        new ApiResponse(
-          200,
-          {
-            totalReviews: 0,
-            averageScore: 0,
-            mostUsedLanguage: 'N/A',
-            bestScore: 0,
-            worstScore: 0,
-            weeklyReviews: 0,
-            monthlyReviews: 0,
-            languageDistribution: [],
-            scoreDistribution: [],
-            timelineData: [],
-          },
-          'Analytics retrieved (No reviews yet)'
-        )
-      );
-    }
+/** @route GET /api/reviews */
+export const getUserReviews = async (req, res) => {
+  const q = req.valid.query;
+  const { reviews, totalCount } = await CodeReview.search({
+    userId: req.user.id,
+    keywords: q.keywords,
+    search: q.title || q.search,
+    language: q.language,
+    status: q.status,
+    minScore: q.minScore,
+    maxScore: q.maxScore,
+    startDate: q.startDate,
+    endDate: q.endDate,
+    sort: q.sort,
+    offset: (q.page - 1) * q.limit,
+    limit: q.limit,
+  });
 
-    const stats = await CodeReview.getStatsForUser(userId);
-    const averageScore = Math.round(parseFloat(stats.avgScore) || 0);
-    const bestScore = parseInt(stats.maxScore, 10) || 0;
-    const worstScore = parseInt(stats.minScore, 10) || 0;
-
-    const langDist = await CodeReview.getLanguageDistribution(userId);
-    const mostUsedLanguage = langDist[0]?.language || 'N/A';
-    const languageDistribution = langDist.map((l) => ({ language: l.language, count: parseInt(l.count, 10) }));
-
-    const sevenDaysAgo = new Date();
-    sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
-
-    const thirtyDaysAgo = new Date();
-    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-
-    const weeklyReviews = await CodeReview.countDocuments({
-      user: userId,
-      createdAt: { $gte: sevenDaysAgo },
-    });
-
-    const monthlyReviews = await CodeReview.countDocuments({
-      user: userId,
-      createdAt: { $gte: thirtyDaysAgo },
-    });
-
-    const scoreRanges = [
-      { range: '90-100', count: await CodeReview.countDocuments({ user: userId, score: { $gte: 90 } }) },
-      { range: '80-89', count: await CodeReview.countDocuments({ user: userId, score: { $gte: 80, $lt: 90 } }) },
-      { range: '70-79', count: await CodeReview.countDocuments({ user: userId, score: { $gte: 70, $lt: 80 } }) },
-      { range: '<70', count: await CodeReview.countDocuments({ user: userId, score: { $lt: 70 } }) },
-    ];
-
-    const timelineData = await CodeReview.getTimelineData(userId);
-
-    return res.status(200).json(
-      new ApiResponse(
-        200,
-        {
-          totalReviews,
-          averageScore,
-          mostUsedLanguage,
-          bestScore,
-          worstScore,
-          weeklyReviews,
-          monthlyReviews,
-          languageDistribution,
-          scoreDistribution: scoreRanges,
-          timelineData,
+  const favIds = new Set((await Favorite.findByUser(req.user.id)).map((f) => String(f.review)));
+  res.json(
+    new ApiResponse(
+      200,
+      {
+        reviews: reviews.map((r) => ({ ...r, isFavorite: favIds.has(r.id) })),
+        pagination: {
+          totalCount,
+          totalPages: Math.max(1, Math.ceil(totalCount / q.limit)),
+          currentPage: q.page,
+          limit: q.limit,
         },
-        'Analytics data generated successfully'
-      )
-    );
-  } catch (error) {
-    next(error);
-  }
+      },
+      'Reviews retrieved.'
+    )
+  );
 };
 
-/**
- * Get Review details by ID
- * @route GET /api/reviews/:id
- */
-export const getReviewById = async (req, res, next) => {
-  try {
-    const review = await CodeReview.findOne({ _id: req.params.id, user: req.user.id });
-    if (!review) {
-      return next(new ApiError(404, 'Code review not found.'));
-    }
-
-    const fav = await Favorite.findOne({ user: req.user.id, review: review.id });
-    const reviewObj = review.toObject();
-    reviewObj.isFavorite = !!fav;
-
-    return res
-      .status(200)
-      .json(new ApiResponse(200, { review: reviewObj }, 'Review details retrieved successfully.'));
-  } catch (error) {
-    next(error);
-  }
+/** @route POST /api/reviews/:id/retry */
+export const retryFailedReview = async (req, res) => {
+  const review = await retryReview(req.valid.params.id, req.user.id);
+  res.status(202).json(new ApiResponse(202, { review }, 'Review re-queued.'));
 };
 
-/**
- * Advanced Search & Filter Endpoint for Code Reviews
- * @route GET /api/reviews
- */
-export const getUserReviews = async (req, res, next) => {
-  try {
-    const {
-      title,
-      keywords,
-      search,
-      language,
-      minScore,
-      maxScore,
-      startDate,
-      endDate,
-      sort = 'newest',
-      page = 1,
-      limit = 6,
-    } = req.query;
-
-    const pageNum = parseInt(page, 10) || 1;
-    const limitNum = parseInt(limit, 10) || 6;
-    const skip = (pageNum - 1) * limitNum;
-
-    const searchString = title || search;
-
-    const { reviews, totalCount } = await CodeReview.findWithFilters({
-      userId: req.user.id,
-      keywords,
-      search: searchString,
-      language,
-      minScore,
-      maxScore,
-      startDate,
-      endDate,
-      sort,
-      skip,
-      limit: limitNum,
-    });
-
-    const userFavs = await Favorite.findByUser(req.user.id);
-    const favSet = new Set(userFavs.map((f) => f.review.toString()));
-
-    const formattedReviews = reviews.map((r) => {
-      const obj = r.toObject();
-      obj.isFavorite = favSet.has(r.id.toString());
-      return obj;
-    });
-
-    const totalPages = Math.ceil(totalCount / limitNum) || 1;
-
-    return res.status(200).json(
-      new ApiResponse(
-        200,
-        {
-          reviews: formattedReviews,
-          pagination: {
-            totalCount,
-            totalPages,
-            currentPage: pageNum,
-            limit: limitNum,
-          },
-        },
-        'User reviews fetched successfully'
-      )
-    );
-  } catch (error) {
-    next(error);
-  }
+/** @route PUT /api/reviews/:id/team (share to a team board, or `teamId: null` to unshare) */
+export const shareReview = async (req, res) => {
+  const review = await shareReviewUseCase(req.valid.params.id, req.user.id, req.valid.body.teamId);
+  res.json(new ApiResponse(200, { review }, review.teamId ? 'Review shared with team.' : 'Review unshared.'));
 };
 
-/**
- * Delete a code review by ID
- * @route DELETE /api/reviews/:id
- */
-export const deleteReview = async (req, res, next) => {
-  try {
-    const review = await CodeReview.findOneAndDelete({ _id: req.params.id, user: req.user.id });
-    if (!review) {
-      return next(new ApiError(404, 'Code review not found.'));
-    }
-
-    await Favorite.deleteMany({ review: req.params.id });
-    await ReviewHistory.create({
-      user: req.user.id,
-      review: req.params.id,
-      action: 'deleted',
-    });
-
-    return res
-      .status(200)
-      .json(new ApiResponse(200, null, 'Code review deleted successfully.'));
-  } catch (error) {
-    next(error);
-  }
+/** @route DELETE /api/reviews/:id */
+export const deleteReview = async (req, res) => {
+  await deleteReviewUseCase(req.valid.params.id, req.user.id);
+  res.json(new ApiResponse(200, null, 'Code review deleted.'));
 };

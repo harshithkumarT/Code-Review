@@ -1,203 +1,116 @@
-import pool from '../config/db.js';
 import bcrypt from 'bcryptjs';
+import pool from '../config/db.js';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 const isUuid = (id) => typeof id === 'string' && UUID_REGEX.test(id);
 
-/**
- * User Model — PostgreSQL query layer replacing Mongoose User model
- */
+const BCRYPT_ROUNDS = 12;
+// Compared against when the user does not exist, so login timing is uniform.
+const DUMMY_HASH = bcrypt.hashSync('timing-equaliser', BCRYPT_ROUNDS);
+
+const PUBLIC_COLUMNS = `id, id AS "_id", name, email, role, profile_image AS "profileImage",
+  token_version AS "tokenVersion", created_at AS "createdAt", updated_at AS "updatedAt"`;
+const WITH_PASSWORD = `${PUBLIC_COLUMNS}, password`;
+
+// Only these fields can be changed through findByIdAndUpdate.
+const UPDATABLE = { name: 'name', email: 'email', profileImage: 'profile_image', role: 'role' };
+const SORTABLE = { createdAt: 'created_at', name: 'name', email: 'email' };
+
 export const User = {
-  /**
-   * Create a new user with hashed password
-   */
   async create({ name, email, password, role = 'user', profileImage }) {
-    const salt = await bcrypt.genSalt(10);
-    const hashedPassword = await bcrypt.hash(password, salt);
-
-    const result = await pool.query(
-      `INSERT INTO users (name, email, password, role, profile_image)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING id, id AS "_id", name, email, role, profile_image AS "profileImage", created_at AS "createdAt", updated_at AS "updatedAt"`,
-      [name, email.toLowerCase(), hashedPassword, role, profileImage || undefined]
-    );
-    return result.rows[0];
-  },
-
-  /**
-   * Find user by email (optionally include password for auth)
-   */
-  async findOne({ email }, { selectPassword = false } = {}) {
-    const columns = selectPassword
-      ? 'id, id AS "_id", name, email, password, role, profile_image AS "profileImage", created_at AS "createdAt", updated_at AS "updatedAt"'
-      : 'id, id AS "_id", name, email, role, profile_image AS "profileImage", created_at AS "createdAt", updated_at AS "updatedAt"';
-
-    const result = await pool.query(
-      `SELECT ${columns} FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1`,
-      [email]
-    );
-    const user = result.rows[0] || null;
-    if (user && selectPassword) {
-      user.comparePassword = async (enteredPassword) => {
-        return await bcrypt.compare(enteredPassword, user.password);
-      };
+    const hashed = await bcrypt.hash(password, BCRYPT_ROUNDS);
+    const columns = ['name', 'email', 'password', 'role'];
+    const values = [name, email.toLowerCase(), hashed, role];
+    // Omit profile_image when not supplied so the column default applies.
+    if (profileImage) {
+      columns.push('profile_image');
+      values.push(profileImage);
     }
-    return user;
-  },
-
-  /**
-   * Find user by ID (excludes password by default)
-   */
-  async findById(id, { selectPassword = false } = {}) {
-    if (!isUuid(id)) {
-      return null;
-    }
-
-    const columns = selectPassword
-      ? 'id, id AS "_id", name, email, password, role, profile_image AS "profileImage", created_at AS "createdAt", updated_at AS "updatedAt"'
-      : 'id, id AS "_id", name, email, role, profile_image AS "profileImage", created_at AS "createdAt", updated_at AS "updatedAt"';
-
-    const result = await pool.query(
-      `SELECT ${columns} FROM users WHERE id = $1 LIMIT 1`,
-      [id]
-    );
-    const user = result.rows[0] || null;
-    if (user && selectPassword) {
-      user.comparePassword = async (enteredPassword) => {
-        return await bcrypt.compare(enteredPassword, user.password);
-      };
-    }
-    return user;
-  },
-
-  /**
-   * Update user fields by ID, returns updated user (without password)
-   */
-  async findByIdAndUpdate(id, updates) {
-    if (!isUuid(id)) {
-      return null;
-    }
-
-    const setClauses = [];
-    const values = [];
-    let paramIndex = 1;
-
-    const fieldMap = {
-      name: 'name',
-      email: 'email',
-      password: 'password',
-      profileImage: 'profile_image',
-      role: 'role',
-    };
-
-    for (const [key, value] of Object.entries(updates)) {
-      const column = fieldMap[key] || key;
-      setClauses.push(`${column} = $${paramIndex}`);
-      values.push(value);
-      paramIndex++;
-    }
-
-    setClauses.push(`updated_at = NOW()`);
-    values.push(id);
-
-    const result = await pool.query(
-      `UPDATE users SET ${setClauses.join(', ')} WHERE id = $${paramIndex}
-       RETURNING id, id AS "_id", name, email, role, profile_image AS "profileImage", created_at AS "createdAt", updated_at AS "updatedAt"`,
+    const placeholders = values.map((_, i) => `$${i + 1}`).join(', ');
+    const { rows } = await pool.query(
+      `INSERT INTO users (${columns.join(', ')}) VALUES (${placeholders}) RETURNING ${PUBLIC_COLUMNS}`,
       values
     );
-    return result.rows[0] || null;
+    return rows[0];
   },
 
-  /**
-   * Delete user by ID
-   */
-  async findByIdAndDelete(id) {
-    if (!isUuid(id)) {
-      return null;
-    }
+  async findOne({ email }, { selectPassword = false } = {}) {
+    const { rows } = await pool.query(
+      `SELECT ${selectPassword ? WITH_PASSWORD : PUBLIC_COLUMNS} FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1`,
+      [email]
+    );
+    return rows[0] || null;
+  },
 
-    const result = await pool.query(
-      `DELETE FROM users WHERE id = $1 RETURNING id, id AS "_id"`,
+  async findById(id, { selectPassword = false } = {}, db = pool) {
+    if (!isUuid(id)) return null;
+    const { rows } = await db.query(
+      `SELECT ${selectPassword ? WITH_PASSWORD : PUBLIC_COLUMNS} FROM users WHERE id = $1`,
       [id]
     );
-    return result.rows[0] || null;
+    return rows[0] || null;
   },
 
-  /**
-   * Count users matching optional filter
-   */
-  async countDocuments(filter = {}) {
-    let query = 'SELECT COUNT(*) AS count FROM users';
+  /** Constant-work password check; safe to call with a missing hash. */
+  async verifyPassword(plain, hash) {
+    const ok = await bcrypt.compare(String(plain ?? ''), hash || DUMMY_HASH);
+    return Boolean(hash) && ok;
+  },
+
+  async setPassword(id, newPassword, db = pool) {
+    const hashed = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
+    await db.query('UPDATE users SET password = $1 WHERE id = $2', [hashed, id]);
+  },
+
+  async findByIdAndUpdate(id, updates) {
+    if (!isUuid(id)) return null;
+    const sets = [];
     const values = [];
-    const conditions = [];
-
-    if (filter.role) {
-      conditions.push(`role = $${values.length + 1}`);
-      values.push(filter.role);
+    for (const [key, value] of Object.entries(updates)) {
+      const column = UPDATABLE[key];
+      if (!column) throw new Error(`Field "${key}" is not updatable`);
+      values.push(value);
+      sets.push(`${column} = $${values.length}`);
     }
-
-    if (conditions.length > 0) {
-      query += ' WHERE ' + conditions.join(' AND ');
-    }
-
-    const result = await pool.query(query, values);
-    return parseInt(result.rows[0].count, 10);
-  },
-
-  /**
-   * Find users with search, pagination, and sorting
-   */
-  async findWithPagination({ search, skip, limit, sort = { createdAt: -1 } }) {
-    let query = `SELECT id, id AS "_id", name, email, role, profile_image AS "profileImage", created_at AS "createdAt", updated_at AS "updatedAt" FROM users`;
-    let countQuery = 'SELECT COUNT(*) AS count FROM users';
-    const values = [];
-    const conditions = [];
-
-    if (search) {
-      conditions.push(`(name ILIKE $${values.length + 1} OR email ILIKE $${values.length + 1})`);
-      values.push(`%${search}%`);
-    }
-
-    if (conditions.length > 0) {
-      const whereClause = ' WHERE ' + conditions.join(' AND ');
-      query += whereClause;
-      countQuery += whereClause;
-    }
-
-    // Sort
-    const sortCol = Object.keys(sort)[0] === 'createdAt' ? 'created_at' : Object.keys(sort)[0];
-    const sortDir = Object.values(sort)[0] === -1 ? 'DESC' : 'ASC';
-    query += ` ORDER BY ${sortCol} ${sortDir}`;
-
-    // Pagination
-    query += ` LIMIT $${values.length + 1} OFFSET $${values.length + 2}`;
-    const paginationValues = [...values, limit, skip];
-
-    const [usersResult, countResult] = await Promise.all([
-      pool.query(query, paginationValues),
-      pool.query(countQuery, values),
-    ]);
-
-    return {
-      users: usersResult.rows,
-      totalCount: parseInt(countResult.rows[0].count, 10),
-    };
-  },
-
-  /**
-   * Save updated password (with bcrypt hashing)
-   */
-  async savePassword(id, newPassword) {
-    if (!isUuid(id)) {
-      return;
-    }
-
-    const salt = await bcrypt.genSalt(10);
-    const hashedPassword = await bcrypt.hash(newPassword, salt);
-    await pool.query(
-      'UPDATE users SET password = $1, updated_at = NOW() WHERE id = $2',
-      [hashedPassword, id]
+    if (sets.length === 0) return this.findById(id);
+    values.push(id);
+    const { rows } = await pool.query(
+      `UPDATE users SET ${sets.join(', ')} WHERE id = $${values.length} RETURNING ${PUBLIC_COLUMNS}`,
+      values
     );
+    return rows[0] || null;
+  },
+
+  async findByIdAndDelete(id) {
+    if (!isUuid(id)) return null;
+    const { rows } = await pool.query('DELETE FROM users WHERE id = $1 RETURNING id, id AS "_id"', [id]);
+    return rows[0] || null;
+  },
+
+  async countDocuments(filter = {}) {
+    if (filter.role) {
+      const { rows } = await pool.query('SELECT COUNT(*)::int AS count FROM users WHERE role = $1', [filter.role]);
+      return rows[0].count;
+    }
+    const { rows } = await pool.query('SELECT COUNT(*)::int AS count FROM users');
+    return rows[0].count;
+  },
+
+  async findWithPagination({ search, skip, limit, sort = { createdAt: -1 } }) {
+    const values = [];
+    let where = '';
+    if (search) {
+      values.push(`%${search.replace(/[\\%_]/g, '\\$&')}%`);
+      where = 'WHERE (name ILIKE $1 OR email ILIKE $1)';
+    }
+    const [sortKey, sortDir] = Object.entries(sort)[0] || ['createdAt', -1];
+    const orderBy = `${SORTABLE[sortKey] || 'created_at'} ${sortDir === 1 ? 'ASC' : 'DESC'}`;
+    values.push(limit, skip);
+    const { rows } = await pool.query(
+      `SELECT ${PUBLIC_COLUMNS}, COUNT(*) OVER()::int AS "totalCount" FROM users ${where}
+       ORDER BY ${orderBy} LIMIT $${values.length - 1} OFFSET $${values.length}`,
+      values
+    );
+    return { users: rows.map(({ totalCount: _t, ...u }) => u), totalCount: rows[0]?.totalCount ?? 0 };
   },
 };

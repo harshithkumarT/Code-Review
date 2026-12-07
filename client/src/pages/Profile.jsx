@@ -2,7 +2,8 @@ import { useState, useRef } from 'react';
 import { useForm } from 'react-hook-form';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import API from '../services/api';
+import API, { applyFieldErrors, getErrorMessage } from '../services/api';
+import { passwordRules, PASSWORD_HINT } from '../constants/auth';
 import {
   User,
   Mail,
@@ -20,7 +21,7 @@ import {
 } from 'lucide-react';
 
 export default function Profile() {
-  const { user, logout } = useAuth();
+  const { user, logout, changePassword, updateUser } = useAuth();
   const navigate = useNavigate();
   const fileInputRef = useRef(null);
 
@@ -47,6 +48,7 @@ export default function Profile() {
     handleSubmit: handlePassSubmit,
     reset: resetPassForm,
     watch: watchPass,
+    setError: setPassError,
     formState: { errors: passErrors },
   } = useForm();
 
@@ -58,12 +60,12 @@ export default function Profile() {
     setErrorMsg('');
     setSubmitting(true);
     try {
-      await API.put('/users/profile', data);
-      setSuccessMsg('Profile updated successfully! Refreshing session...');
-      setTimeout(() => window.location.reload(), 1200);
+      const res = await API.put('/users/profile', { name: data.name.trim(), email: data.email.trim() });
+      updateUser(res.data.data.user);
+      setSuccessMsg('Profile updated successfully!');
     } catch (err) {
-      setErrorMsg(err.response?.data?.message || 'Failed to update profile details.');
-    } fontally: {
+      setErrorMsg(getErrorMessage(err, 'Failed to update profile details.'));
+    } finally {
       setSubmitting(false);
     }
   };
@@ -86,13 +88,11 @@ export default function Profile() {
     formData.append('avatar', file);
 
     try {
-      await API.post('/users/avatar', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-      });
+      const res = await API.post('/users/avatar', formData);
+      updateUser(res.data.data.user);
       setSuccessMsg('Profile picture updated successfully!');
-      setTimeout(() => window.location.reload(), 1200);
     } catch (err) {
-      setErrorMsg(err.response?.data?.message || 'Failed to upload profile picture.');
+      setErrorMsg(getErrorMessage(err, 'Failed to upload profile picture.'));
     } finally {
       setSubmitting(false);
     }
@@ -104,14 +104,14 @@ export default function Profile() {
     setErrorMsg('');
     setSubmitting(true);
     try {
-      await API.put('/users/change-password', {
-        currentPassword: data.currentPassword,
-        newPassword: data.newPassword,
-      });
-      setSuccessMsg('Password changed successfully!');
+      // Returns a fresh access token for this session; all other sessions are revoked.
+      await changePassword(data.currentPassword, data.newPassword);
+      setSuccessMsg('Password changed. You were signed out on all other devices.');
       resetPassForm();
     } catch (err) {
-      setErrorMsg(err.response?.data?.message || 'Failed to change password.');
+      if (!applyFieldErrors(err, setPassError, ['currentPassword', 'newPassword'])) {
+        setErrorMsg(getErrorMessage(err, 'Failed to change password.'));
+      }
     } finally {
       setSubmitting(false);
     }
@@ -132,7 +132,7 @@ export default function Profile() {
       await logout();
       navigate('/register');
     } catch (err) {
-      setErrorMsg(err.response?.data?.message || 'Failed to delete account.');
+      setErrorMsg(getErrorMessage(err, 'Failed to delete account.'));
       setSubmitting(false);
     }
   };
@@ -302,14 +302,16 @@ export default function Profile() {
               <input
                 type="password"
                 {...regPass('newPassword', {
+                  ...passwordRules,
                   required: 'New password is required',
-                  minLength: { value: 6, message: 'Password must be at least 6 characters' },
                 })}
                 className="w-full px-4 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-sm text-slate-100 focus:outline-none focus:border-indigo-500"
                 placeholder="••••••••"
               />
-              {passErrors.newPassword && (
+              {passErrors.newPassword ? (
                 <p className="text-[11px] text-rose-400 mt-1">{passErrors.newPassword.message}</p>
+              ) : (
+                <p className="text-[11px] text-slate-500 mt-1">{PASSWORD_HINT}</p>
               )}
             </div>
 

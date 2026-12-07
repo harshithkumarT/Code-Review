@@ -1,0 +1,92 @@
+# Local full-stack environment: Postgres + Redis + API + worker + SPA.
+#
+#   cp .env.example .env    # fill in JWT_ACCESS_SECRET, ENCRYPTION_KEY, AI keys
+#   docker compose up --build
+#
+# The SPA is served at http://localhost:8080 and proxies /api and /socket.io to the API.
+
+name: code-review
+
+x-server-env: &server-env
+  NODE_ENV: production
+  LOG_LEVEL: info
+  DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/code_review
+  REDIS_URL: redis://redis:6379
+  JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set JWT_ACCESS_SECRET in .env}
+  ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Set ENCRYPTION_KEY in .env}
+  CLIENT_URL: http://localhost:8080
+  APP_BASE_URL: http://localhost:8080
+  COOKIE_SECURE: "false"
+  AI_PROVIDER: ${AI_PROVIDER:-gemini}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  EMAIL_PROVIDER: ${EMAIL_PROVIDER:-console}
+  SENDGRID_API_KEY: ${SENDGRID_API_KEY:-}
+  EMAIL_FROM: ${EMAIL_FROM:-no-reply@localhost}
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: code_review
+    ports: ["${POSTGRES_HOST_PORT:-5432}:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d code_review"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    # noeviction: BullMQ must never have its job keys evicted under memory pressure.
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    ports: ["${REDIS_HOST_PORT:-6379}:6379"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    build: ./server
+    command: ["node", "src/db/migrate.js"]
+    environment: *server-env
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: "no"
+
+  api:
+    build: ./server
+    environment:
+      <<: *server-env
+      SERVICE_NAME: code-review-api
+    ports: ["5000:5000"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+
+  worker:
+    build: ./server
+    command: ["node", "src/worker.js"]
+    environment:
+      <<: *server-env
+      SERVICE_NAME: code-review-worker
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+
+  client:
+    build: ./client
+    ports: ["8080:80"]
+    depends_on: [api]
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:

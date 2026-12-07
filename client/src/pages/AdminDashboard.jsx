@@ -235,7 +235,7 @@ export default function AdminDashboard() {
                   </thead>
                   <tbody className="divide-y divide-slate-800 text-slate-300">
                     {users.map((u) => (
-                      <tr key={u._id} className="hover:bg-slate-800/40 transition-colors">
+                      <tr key={u.id} className="hover:bg-slate-800/40 transition-colors">
                         <td className="p-4 flex items-center space-x-3">
                           <img
                             src={u.profileImage}
@@ -263,7 +263,7 @@ export default function AdminDashboard() {
                         </td>
                         <td className="p-4 text-right">
                           <button
-                            onClick={() => handleDeleteUser(u._id, u.email)}
+                            onClick={() => handleDeleteUser(u.id, u.email)}
                             className="p-2 text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition-colors cursor-pointer"
                             title="Delete User Account"
                           >
@@ -332,7 +332,7 @@ export default function AdminDashboard() {
             <div className="space-y-3">
               {reviews.map((r) => (
                 <div
-                  key={r._id}
+                  key={r.id}
                   className="bg-slate-900 border border-slate-800/80 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                 >
                   <div className="space-y-1">
@@ -352,7 +352,7 @@ export default function AdminDashboard() {
                       Score: {r.score}/100
                     </span>
                     <Link
-                      to={`/reviews/${r._id}`}
+                      to={`/reviews/${r.id}`}
                       className="p-2 text-indigo-400 hover:text-indigo-300 hover:bg-slate-800 rounded-lg transition-colors flex items-center gap-1 text-xs"
                     >
                       Inspect <ExternalLink className="w-3.5 h-3.5" />

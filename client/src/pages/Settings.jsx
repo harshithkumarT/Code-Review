@@ -3,7 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { useTheme } from '../context/ThemeContext';
-import API from '../services/api';
+import API, { getErrorMessage } from '../services/api';
+import { LANGUAGES, preferredLanguage } from '../constants/languages';
 import {
   Settings as SettingsIcon,
   Moon,
@@ -16,17 +17,17 @@ import {
   Save,
   ShieldAlert,
   Loader2,
-  Key,
+  LogOut,
 } from 'lucide-react';
 
 export default function Settings() {
-  const { user, logout } = useAuth();
+  const { logout, logoutAll } = useAuth();
   const toast = useToast();
   const navigate = useNavigate();
   const { theme, setTheme } = useTheme();
 
   // Settings State initialized from localStorage or defaults
-  const [defaultLanguage, setDefaultLanguage] = useState(localStorage.getItem('pref_language') || 'JavaScript');
+  const [defaultLanguage, setDefaultLanguage] = useState(preferredLanguage);
   const [aiProvider, setAiProvider] = useState(localStorage.getItem('pref_ai_provider') || 'gemini');
   const [emailNotifications, setEmailNotifications] = useState(
     localStorage.getItem('pref_email_notif') !== 'false'
@@ -37,8 +38,19 @@ export default function Settings() {
 
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [signingOutAll, setSigningOutAll] = useState(false);
 
-  const supportedLanguages = ['JavaScript', 'Python', 'Java', 'C++', 'C#', 'Go', 'TypeScript'];
+  const handleLogoutAll = async () => {
+    if (!window.confirm('Sign out of all devices? Every browser and device signed in to this account, including this one, will need to sign in again.')) return;
+    setSigningOutAll(true);
+    try {
+      await logoutAll();
+      navigate('/login', { replace: true });
+    } catch (err) {
+      toast.error(getErrorMessage(err, 'Failed to sign out of all devices.'));
+      setSigningOutAll(false);
+    }
+  };
 
   const handleSaveSettings = (e) => {
     e.preventDefault();
@@ -71,7 +83,7 @@ export default function Settings() {
       await logout();
       navigate('/register');
     } catch (err) {
-      toast.error(err.response?.data?.message || 'Failed to delete account.');
+      toast.error(getErrorMessage(err, 'Failed to delete account.'));
       setDeleting(false);
     }
   };
@@ -152,7 +164,7 @@ export default function Settings() {
                 onChange={(e) => setDefaultLanguage(e.target.value)}
                 className="w-full px-4 py-2.5 bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:border-indigo-500 transition-all cursor-pointer font-medium"
               >
-                {supportedLanguages.map((lang) => (
+                {LANGUAGES.map((lang) => (
                   <option key={lang} value={lang}>
                     {lang}
                   </option>
@@ -223,7 +235,29 @@ export default function Settings() {
         </button>
       </form>
 
-      {/* 4. Danger Zone: Delete Account */}
+      {/* 4. Sessions */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 sm:p-8 space-y-4 shadow-xl transition-colors duration-300">
+        <div className="space-y-1.5">
+          <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+            <LogOut className="w-5 h-5 text-indigo-500 dark:text-indigo-400" /> Active Sessions
+          </h2>
+          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
+            Signed in on a shared or lost device? Revoke every session for this account. All browsers and devices,
+            including this one, will have to sign in again.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={handleLogoutAll}
+          disabled={signingOutAll}
+          className="px-6 py-3 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-semibold text-xs rounded-xl flex items-center gap-2 cursor-pointer disabled:opacity-50"
+        >
+          {signingOutAll ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogOut className="w-4 h-4" />}
+          Sign out of all devices
+        </button>
+      </div>
+
+      {/* 5. Danger Zone: Delete Account */}
       <div className="bg-white dark:bg-slate-900 border border-rose-500/30 rounded-3xl p-6 sm:p-8 space-y-4 shadow-xl transition-colors duration-300">
         <div className="space-y-1.5">
           <h2 className="text-base font-bold text-rose-500 dark:text-rose-400 flex items-center gap-2">

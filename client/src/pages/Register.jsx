@@ -1,12 +1,14 @@
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, Link, Navigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { applyFieldErrors, getErrorMessage } from '../services/api';
+import { passwordRules, PASSWORD_HINT } from '../constants/auth';
 import { Code2, UserPlus, AlertCircle, Loader2 } from 'lucide-react';
 
 export default function Register() {
-  const { register, handleSubmit, formState: { errors } } = useForm();
-  const { register: registerUser } = useAuth();
+  const { register, handleSubmit, setError, formState: { errors } } = useForm();
+  const { register: registerUser, user, loading } = useAuth();
   const navigate = useNavigate();
   const [errorMsg, setErrorMsg] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -15,14 +17,19 @@ export default function Register() {
     setErrorMsg('');
     setSubmitting(true);
     try {
-      await registerUser(data.name, data.email, data.password);
-      navigate('/');
+      await registerUser(data.name.trim(), data.email.trim(), data.password);
+      navigate('/', { replace: true });
     } catch (err) {
-      setErrorMsg(err.response?.data?.message || 'Failed to register account.');
-    } finally {
+      if (!applyFieldErrors(err, setError, ['name', 'email', 'password'])) {
+        setErrorMsg(getErrorMessage(err, 'Failed to register account.'));
+      }
       setSubmitting(false);
     }
   };
+
+  if (!loading && user && !submitting) {
+    return <Navigate to="/" replace />;
+  }
 
   return (
     <div className="min-h-screen bg-slate-950 flex items-center justify-center p-6 text-slate-100">
@@ -47,7 +54,11 @@ export default function Register() {
             <label className="block text-xs font-medium text-slate-300 mb-1">Full Name</label>
             <input
               type="text"
-              {...register('name', { required: 'Name is required' })}
+              autoComplete="name"
+              {...register('name', {
+                required: 'Name is required',
+                maxLength: { value: 100, message: 'Name must be at most 100 characters' },
+              })}
               className="w-full px-4 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-sm text-slate-100 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all"
               placeholder="John Doe"
             />
@@ -58,6 +69,7 @@ export default function Register() {
             <label className="block text-xs font-medium text-slate-300 mb-1">Email Address</label>
             <input
               type="email"
+              autoComplete="email"
               {...register('email', { required: 'Email is required' })}
               className="w-full px-4 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-sm text-slate-100 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all"
               placeholder="developer@example.com"
@@ -69,14 +81,16 @@ export default function Register() {
             <label className="block text-xs font-medium text-slate-300 mb-1">Password</label>
             <input
               type="password"
-              {...register('password', {
-                required: 'Password is required',
-                minLength: { value: 6, message: 'Password must be at least 6 characters' },
-              })}
+              autoComplete="new-password"
+              {...register('password', passwordRules)}
               className="w-full px-4 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-sm text-slate-100 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all"
               placeholder="••••••••"
             />
-            {errors.password && <p className="text-[11px] text-rose-400 mt-1">{errors.password.message}</p>}
+            {errors.password ? (
+              <p className="text-[11px] text-rose-400 mt-1">{errors.password.message}</p>
+            ) : (
+              <p className="text-[11px] text-slate-500 mt-1">{PASSWORD_HINT}</p>
+            )}
           </div>
 
           <button

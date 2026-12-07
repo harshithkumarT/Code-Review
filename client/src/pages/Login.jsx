@@ -1,28 +1,46 @@
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, Link, Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { Code2, LogIn, AlertCircle, Loader2 } from 'lucide-react';
+import { applyFieldErrors, getErrorMessage } from '../services/api';
+import { Code2, LogIn, AlertCircle, Loader2, Info } from 'lucide-react';
+
+const SESSION_MESSAGES = {
+  expired: 'Your session has expired. Please sign in again.',
+  logout_all: 'You were signed out of all devices.',
+};
 
 export default function Login() {
-  const { register, handleSubmit, formState: { errors } } = useForm();
-  const { login } = useAuth();
+  const { register, handleSubmit, setError, formState: { errors } } = useForm();
+  const { login, user, loading, sessionEndReason } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const [errorMsg, setErrorMsg] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  // Only return to in-app paths after sign-in.
+  const fromPath = location.state?.from?.pathname;
+  const redirectTo = fromPath && fromPath.startsWith('/') && !fromPath.startsWith('//') ? fromPath : '/';
 
   const onSubmit = async (data) => {
     setErrorMsg('');
     setSubmitting(true);
     try {
-      await login(data.email, data.password);
-      navigate('/');
+      await login(data.email.trim(), data.password);
+      navigate(redirectTo, { replace: true });
     } catch (err) {
-      setErrorMsg(err.response?.data?.message || 'Failed to login. Please check your credentials.');
-    } finally {
+      if (!applyFieldErrors(err, setError, ['email', 'password'])) {
+        setErrorMsg(getErrorMessage(err, 'Failed to sign in. Please check your credentials.'));
+      }
       setSubmitting(false);
     }
   };
+
+  if (!loading && user && !submitting) {
+    return <Navigate to={redirectTo} replace />;
+  }
+
+  const sessionMessage = SESSION_MESSAGES[sessionEndReason];
 
   return (
     <div className="min-h-screen bg-slate-950 flex items-center justify-center p-6 text-slate-100">
@@ -34,6 +52,13 @@ export default function Login() {
           <h1 className="text-2xl font-bold tracking-tight text-white">Welcome Back</h1>
           <p className="text-xs text-slate-400">Sign in to your AI Code Reviewer account</p>
         </div>
+
+        {sessionMessage && !errorMsg && (
+          <div className="p-3 bg-indigo-500/10 border border-indigo-500/20 rounded-xl text-indigo-300 text-xs flex items-center gap-2" role="status">
+            <Info className="w-4 h-4 shrink-0" />
+            <span>{sessionMessage}</span>
+          </div>
+        )}
 
         {errorMsg && (
           <div className="p-3 bg-rose-500/10 border border-rose-500/20 rounded-xl text-rose-400 text-xs flex items-center gap-2">
@@ -47,6 +72,7 @@ export default function Login() {
             <label className="block text-xs font-medium text-slate-300 mb-1">Email Address</label>
             <input
               type="email"
+              autoComplete="email"
               {...register('email', { required: 'Email is required' })}
               className="w-full px-4 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-sm text-slate-100 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all"
               placeholder="developer@example.com"
@@ -55,9 +81,15 @@ export default function Login() {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">Password</label>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-xs font-medium text-slate-300">Password</label>
+              <Link to="/forgot-password" className="text-[11px] text-indigo-400 hover:underline">
+                Forgot password?
+              </Link>
+            </div>
             <input
               type="password"
+              autoComplete="current-password"
               {...register('password', { required: 'Password is required' })}
               className="w-full px-4 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-sm text-slate-100 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all"
               placeholder="••••••••"
